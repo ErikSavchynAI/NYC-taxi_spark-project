@@ -14,7 +14,8 @@ ENV PYSPARK_DRIVER_PYTHON=python3
 
 COPY pyproject.toml .
 
-RUN uv pip install --system pyspark
+# Встановлюємо всі залежності, перелічені в pyproject.toml
+RUN uv pip install --system -r pyproject.toml
 
 COPY . .
 
