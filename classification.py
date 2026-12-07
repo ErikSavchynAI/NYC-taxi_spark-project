@@ -93,13 +93,12 @@ def compare_models(features):
         candidates = []
         for value in values:
             model = estimator.fit(train, {estimator.getParam(parameter): value})
-            validation_scores = scores(prediction_rows(model.transform(validation)))
-            candidates.append((validation_scores, value, model))
-        validation_scores, value, model = max(candidates, key=lambda candidate: candidate[0]["f1"])
+            validation_f1 = scores(prediction_rows(model.transform(validation)))["f1"]
+            candidates.append((validation_f1, value, model))
+        validation_f1, value, model = max(candidates, key=lambda candidate: candidate[0])
         rows = prediction_rows(model.transform(test))
-        settings = {"model": name, "parameter": parameter, "value": value}
-        metrics.append({**settings, "period": "validation", **validation_scores})
-        metrics.append({**settings, "period": "test", **scores(rows)})
+        metrics.append({"model": name, "parameter": parameter, "value": value,
+                        "validation_f1": validation_f1, **scores(rows)})
         predictions.extend({"model": name, **row.asDict()} for row in rows)
     return metrics, predictions
 
@@ -143,8 +142,7 @@ def main():
         write_csv(args.output_dir / "predictions.csv", predictions)
         print(f"High demand threshold: {threshold} pickups/hour")
         for result in metrics:
-            print(f"{result['model']} [{result['period']}]: "
-                  f"accuracy={result['accuracy']:.3f}, precision={result['precision']:.3f}, "
+            print(f"{result['model']}: accuracy={result['accuracy']:.3f}, precision={result['precision']:.3f}, "
                   f"recall={result['recall']:.3f}, F1={result['f1']:.3f}")
     finally:
         spark.stop()
