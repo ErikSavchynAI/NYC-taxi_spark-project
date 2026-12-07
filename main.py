@@ -3,6 +3,7 @@ import time
 import logging
 import contextlib
 from tqdm import tqdm
+from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from extractor import get_trip_data_schema, get_fare_data_schema, load_data
 from preprocessor import preprocess_data
@@ -38,9 +39,9 @@ def main():
     spark = SparkSession.builder \
         .appName("NYC_Taxi_2013_ETL") \
         .master("local[*]") \
-        .config("spark.driver.memory", "3g") \
-        .config("spark.sql.shuffle.partitions", "16") \
-        .config("spark.memory.fraction", "0.8") \
+        .config("spark.driver.memory", "6g") \
+        .config("spark.sql.shuffle.partitions", "64") \
+        .config("spark.memory.fraction", "0.6") \
         .config("spark.sql.files.maxPartitionBytes", "67108864") \
         .config("spark.ui.showConsoleProgress", "true") \
         .getOrCreate()
@@ -53,7 +54,7 @@ def main():
     trip_df_cleaned = preprocess_data(trip_df, "Trip Data")
     fare_df_cleaned = preprocess_data(fare_df, "Fare Data")
 
-    logger.info("Кешування даних у пам'ять...")
+    logger.info("Кешування даних...")
     trip_df_cleaned.cache()
     fare_df_cleaned.cache()
 
@@ -62,6 +63,8 @@ def main():
     joined_df = T.get_joined(trip_df_cleaned, fare_df_cleaned)
     joined_df.cache()
     joined_df.count()
+    trip_df_cleaned.unpersist(blocking=True)
+    fare_df_cleaned.unpersist(blocking=True)
 
     queries = [
         ("erik_q1", "Erik: Завантажені години вихідних", T.erik_q1(joined_df), True),
