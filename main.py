@@ -35,6 +35,13 @@ def execute_and_log(name, desc, df, visualize=False):
     return time.time() - start_time
 
 
+def is_analytics_completed(results_dir="data/results", vis_dir="data/visualization") -> bool:
+    """Перевіряє, чи існують папки результатів та візуалізацій і чи містять вони файли."""
+    results_exist = os.path.isdir(results_dir) and len(os.listdir(results_dir)) > 0
+    vis_exist = os.path.isdir(vis_dir) and len(os.listdir(vis_dir)) > 0
+    return results_exist and vis_exist
+
+
 def main():
     spark = SparkSession.builder \
         .appName("NYC_Taxi_2013_ETL") \
@@ -48,9 +55,11 @@ def main():
 
     spark.sparkContext.setLogLevel("ERROR")
 
+    logger.info("Зчитування даних...")
     trip_df = load_data(spark, "data/raw/tripData2013/", get_trip_data_schema())
     fare_df = load_data(spark, "data/raw/faredata2013/", get_fare_data_schema())
 
+    logger.info("Попередня обробка...")
     trip_df_cleaned = preprocess_data(trip_df, "Trip Data")
     fare_df_cleaned = preprocess_data(fare_df, "Fare Data")
 
