@@ -5,8 +5,11 @@ description = "NYC Taxi 2013 ETL and Analytics"
 requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.10.9",
+    "numpy>=1.26.0",
     "pandas>=3.0.3",
     "pyspark>=3.5.0",
+    "scikit-learn>=1.5.0",
     "seaborn>=0.13.2",
     "tqdm>=4.67.3",
+    "xgboost>=2.0.0",
 ]

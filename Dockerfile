@@ -14,8 +14,9 @@ ENV PYSPARK_DRIVER_PYTHON=python3
 
 COPY pyproject.toml .
 
-# Встановлюємо всі залежності, перелічені в pyproject.toml
-RUN uv pip install --system -r pyproject.toml
+# Кеш uv зберігається між збірками — повторне встановлення займає секунди
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system -r pyproject.toml
 
 COPY . .
 
