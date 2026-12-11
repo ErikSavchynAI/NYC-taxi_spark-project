@@ -10,6 +10,7 @@ import os
 import time
 from math import tau
 from pathlib import Path
+import numpy as np
 
 import matplotlib
 
@@ -47,6 +48,18 @@ NUMERIC_FEATURES = [
     "hour_sin", "hour_cos", "weekday_sin", "weekday_cos", "is_weekend", "passenger_count",
     "pair_slow_share", "pair_hour_slow_share",
 ]
+MODEL_LABELS = {"logistic_regression": "Логістична регресія", "decision_tree": "Дерево рішень",
+                "random_forest": "Випадковий ліс", "gradient_boosting": "Градієнтний бустинг"}
+FEATURE_LABELS = {
+    "pair_hour_slow_share": "Частка повільних: маршрут × година", "pair_slow_share": "Частка повільних: маршрут",
+    "straight_km": "Пряма відстань", "pickup_km_to_midtown": "Посадка: відстань до Мідтауну",
+    "dropoff_km_to_midtown": "Висадка: відстань до Мідтауну", "hour_sin": "Година (sin)", "hour_cos": "Година (cos)",
+    "weekday_sin": "День тижня (sin)", "weekday_cos": "День тижня (cos)", "is_weekend": "Вихідний день",
+    "passenger_count": "Кількість пасажирів", "pickup_latitude": "Широта посадки",
+    "pickup_longitude": "Довгота посадки", "dropoff_latitude": "Широта висадки",
+    "dropoff_longitude": "Довгота висадки", "pickup_zone": "Кластер посадки (усі one-hot)",
+    "dropoff_zone": "Кластер висадки (усі one-hot)",
+}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger(__name__)
@@ -168,8 +181,43 @@ def evaluate(pred: DataFrame, with_auc: bool = True) -> dict:
     }
 
 
+def log_loss(labels, probs):
+    probs = np.clip(probs, 1e-6, 1 - 1e-6)
+    return float(-np.mean(labels * np.log(probs) + (1 - labels) * np.log(1 - probs)))
+
+
+def training_curve(name, model, train, validation):
+    """Як змінюється якість моделі в процесі навчання: рядки (модель, крок, вибірка, значення)."""
+    splits = (("train", train), ("validation", validation))
+    if name == "logistic_regression":   # log-loss на кожній ітерації оптимізатора
+        return [{"model": name, "step": i, "split": "train", "value": v}
+                for i, v in enumerate(model.summary.objectiveHistory)]
+    if name == "gradient_boosting":     # log-loss після кожного дерева (Spark рахує його ×2)
+        return [{"model": name, "step": i + 1, "split": split, "value": v / 2}
+                for split, df in splits for i, v in enumerate(model.evaluateEachIteration(df))]
+    if name == "decision_tree":         # accuracy залежно від глибини дерева
+        rows = []
+        for depth in range(2, 15, 2):
+            tree = DecisionTreeClassifier(maxDepth=depth, maxBins=64, seed=SEED).fit(train)
+            rows += [{"model": name, "step": depth, "split": split,
+                      "value": evaluate(tree.transform(df), with_auc=False)["accuracy"]} for split, df in splits]
+        return rows
+    rows = []                           # random_forest: log-loss від кількості дерев (на підвибірці 20 тис.)
+    for split, df in splits:
+        part = (df.sample(fraction=0.05, seed=SEED).limit(20_000)
+                .withColumn("id", F.monotonically_increasing_id()).cache())
+        labels = np.array([r.label for r in part.orderBy("id").select("label").collect()])
+        prob_sum = np.zeros(len(labels))
+        for i, tree in enumerate(model.trees, 1):
+            prob_sum += np.array([r.probability[1] for r in
+                                  tree.transform(part).orderBy("id").select("probability").collect()])
+            rows.append({"model": name, "step": i, "split": split, "value": log_loss(labels, prob_sum / i)})
+        part.unpersist()
+    return rows
+
+
 def train_and_compare(train, validation, test, feature_names):
-    metrics, tuning, confusion, importances, loss = [], [], [], [], []
+    metrics, tuning, confusion, importances, curves = [], [], [], [], []
     for name, make, param, values in candidate_models():
         log.info(f"Навчання: {name}")
         best = None
@@ -199,11 +247,14 @@ def train_and_compare(train, validation, test, feature_names):
                  f"(train acc={train_acc:.4f})")
 
         if hasattr(model, "featureImportances"):
-            importances += [{"model": name, "feature": f, "importance": float(w)}
-                            for f, w in zip(feature_names, model.featureImportances.toArray())]
-        if name == "logistic_regression":
-            loss = [{"iteration": i, "loss": v} for i, v in enumerate(model.summary.objectiveHistory)]
-    return metrics, tuning, confusion, importances, loss
+            weights = model.featureImportances.toArray()
+        else:  # логістична регресія: модулі коефіцієнтів (ознаки стандартизовані, тож їх можна порівнювати)
+            weights = np.abs(model.coefficients.toArray())
+            weights = weights / weights.sum()
+        importances += [{"model": name, "feature": f, "importance": float(w)} for f, w in zip(feature_names, weights)]
+        log.info("  крива навчання...")
+        curves += training_curve(name, model, train, validation)
+    return metrics, tuning, confusion, importances, curves
 
 
 
@@ -221,7 +272,7 @@ def save_plot(fig, name: str):
     plt.close(fig)
 
 
-def make_plots(k_rows, best_k, map_rows, centers, metrics, importances, loss):
+def make_plots(k_rows, best_k, map_rows, centers, metrics, importances, curves):
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(12, 4.5))
     a1.plot([r["k"] for r in k_rows], [r["wssse"] for r in k_rows], marker="o")
     a1.set(title="Метод ліктя (WSSSE)", xlabel="k")
@@ -251,16 +302,33 @@ def make_plots(k_rows, best_k, map_rows, centers, metrics, importances, loss):
     ax.legend(loc="lower right")
     save_plot(fig, "metrics_comparison.png")
 
-    top = sorted((r for r in importances if r["model"] == "random_forest"), key=lambda r: r["importance"])[-15:]
-    fig, ax = plt.subplots(figsize=(8, 6))
-    ax.barh([r["feature"] for r in top], [r["importance"] for r in top])
-    ax.set_title("Важливість ознак (Random Forest, топ-15)")
+    fig, axes = plt.subplots(2, 2, figsize=(15, 10))
+    for ax, (name, title) in zip(axes.flat, MODEL_LABELS.items()):
+        grouped = {}  # one-hot стовпці кластерів сумуємо в одну ознаку
+        for r in importances:
+            if r["model"] == name:
+                key = r["feature"].split("_ohe_")[0]
+                grouped[key] = grouped.get(key, 0) + r["importance"]
+        top = sorted(grouped.items(), key=lambda kv: kv[1])[-10:]
+        bars = ax.barh([FEATURE_LABELS.get(f, f) for f, _ in top], [v for _, v in top])
+        ax.bar_label(bars, fmt="%.3f", fontsize=8, padding=2)
+        ax.set(title=title + (" (|коефіцієнти|)" if name == "logistic_regression" else ""),
+               xlabel="Частка важливості", xlim=(0, max(v for _, v in top) * 1.15))
+    fig.suptitle("Важливість ознак (топ-10) для кожної моделі")
     save_plot(fig, "feature_importance.png")
 
-    fig, ax = plt.subplots(figsize=(7, 4))
-    ax.plot([r["iteration"] for r in loss], [r["loss"] for r in loss])
-    ax.set(title="Збіжність логістичної регресії", xlabel="Ітерація", ylabel="Log-loss")
-    save_plot(fig, "logistic_regression_loss.png")
+    axis_names = {"logistic_regression": ("Ітерація", "Log-loss"), "decision_tree": ("Глибина дерева", "Accuracy"),
+                  "random_forest": ("Кількість дерев", "Log-loss"), "gradient_boosting": ("Кількість дерев", "Log-loss")}
+    fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+    for ax, (name, (xlabel, ylabel)) in zip(axes.flat, axis_names.items()):
+        for split, color in (("train", "tab:blue"), ("validation", "tab:orange")):
+            pts = [r for r in curves if r["model"] == name and r["split"] == split]
+            if pts:
+                ax.plot([r["step"] for r in pts], [r["value"] for r in pts], marker=".", color=color, label=split)
+        ax.set(title=MODEL_LABELS[name], xlabel=xlabel, ylabel=ylabel)
+        ax.legend()
+    fig.suptitle("Процес навчання моделей")
+    save_plot(fig, "training_curves.png")
 
 
 
@@ -314,7 +382,7 @@ def main():
                     .select("lat", "lon", "zone").collect())
         data.unpersist()
 
-        metrics, tuning, confusion, importances, loss = train_and_compare(train, validation, test, feature_names)
+        metrics, tuning, confusion, importances, curves = train_and_compare(train, validation, test, feature_names)
         majority = float(slow_share >= 0.5)  # baseline: завжди найчастіший клас train
         baseline = evaluate(test.withColumn("prediction", F.lit(majority)), with_auc=False)
         metrics.insert(0, {"model": "baseline_majority", "best_param": "-", "fit_seconds": 0,
@@ -328,8 +396,8 @@ def main():
         write_csv("tuning.csv", tuning)
         write_csv("confusion_matrix.csv", confusion)
         write_csv("feature_importance.csv", importances)
-        write_csv("logistic_regression_loss.csv", loss)
-        make_plots(k_rows, len(centers), map_rows, centers, metrics, importances, loss)
+        write_csv("training_curves.csv", curves)
+        make_plots(k_rows, len(centers), map_rows, centers, metrics, importances, curves)
 
         print(f"\nРайонів: {len(centers)}; «повільна» = швидкість < {median} миль/год")
         print("Результати на тесті (27–31 січня):")
