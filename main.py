@@ -3,12 +3,13 @@ import time
 import logging
 import contextlib
 from tqdm import tqdm
-from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from extractor import get_trip_data_schema, get_fare_data_schema, load_data
+from preprocessor_regression import preprocess_regression
 from preprocessor import preprocess_data
+from helpers import save_result, execute_and_log
+from regression import train_and_evaluate_models
 import transformations as T
-import visualizer as V
 
 os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
 
@@ -16,31 +17,12 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 
-def save_result(df, name):
-    output_path = f"data/results/{name}"
-    df.coalesce(1).write.csv(output_path, header=True, mode="overwrite")
-
-
-def execute_and_log(name, desc, df, visualize=False):
-    start_time = time.time()
-    os.makedirs("data/results", exist_ok=True)
-    with open(f"data/results/{name}_plan.txt", "w") as f:
-        with contextlib.redirect_stdout(f):
-            df.explain()
-
-    save_result(df, name)
-    if visualize:
-        V.plot_query(df, name)
-
-    return time.time() - start_time
-
-
 def main():
     spark = SparkSession.builder \
         .appName("NYC_Taxi_2013_ETL") \
         .master("local[*]") \
         .config("spark.driver.memory", "6g") \
-        .config("spark.sql.shuffle.partitions", "64") \
+        .config("spark.sql.shuffle.partitions", "128") \
         .config("spark.memory.fraction", "0.6") \
         .config("spark.sql.files.maxPartitionBytes", "67108864") \
         .config("spark.ui.showConsoleProgress", "true") \
@@ -48,23 +30,17 @@ def main():
 
     spark.sparkContext.setLogLevel("ERROR")
 
+    logger.info("Зчитування даних...")
     trip_df = load_data(spark, "data/raw/tripData2013/", get_trip_data_schema())
     fare_df = load_data(spark, "data/raw/faredata2013/", get_fare_data_schema())
 
+    logger.info("Попередня обробка...")
     trip_df_cleaned = preprocess_data(trip_df, "Trip Data")
     fare_df_cleaned = preprocess_data(fare_df, "Fare Data")
-
-    logger.info("Кешування даних...")
-    trip_df_cleaned.cache()
-    fare_df_cleaned.cache()
-
-    logger.info(f"Дані закешовано. Рядків Trip: {trip_df_cleaned.count()}, Fare: {fare_df_cleaned.count()}")
 
     joined_df = T.get_joined(trip_df_cleaned, fare_df_cleaned)
     joined_df.cache()
     joined_df.count()
-    trip_df_cleaned.unpersist(blocking=True)
-    fare_df_cleaned.unpersist(blocking=True)
 
     queries = [
         ("erik_q1", "Erik: Завантажені години вихідних", T.erik_q1(joined_df), True),
@@ -97,11 +73,34 @@ def main():
     ]
 
     logger.info("Виконання 24 трансформацій...")
-
     for name, desc, df, vis in tqdm(queries, desc="Прогрес", unit="запит"):
         elapsed = execute_and_log(name, desc, df, vis)
         logger.info(f"Завершено: {desc} | {elapsed:.2f} с")
 
+    logger.info("Підготовка ознак для моделей регресії (y = tip_amount)...")
+    ml_data_path = "data/regression/ml_data.parquet"
+
+    # Якщо підготовлені вектори вже збережені на диск — пропускаємо важкий препроцесинг
+    if not os.path.exists(ml_data_path):
+        ml_df = preprocess_regression(joined_df, build_heatmap=True, n_clusters=10)
+        logger.info(f"Збереження підготовлених ознак у {ml_data_path}...")
+        ml_df.write.mode("overwrite").parquet(ml_data_path)
+
+    joined_df.unpersist()
+
+    # Читаємо готовий Parquet (легкий для пам'яті, без повторного обчислення Join і KMeans)
+    ml_df = spark.read.parquet(ml_data_path)
+    train_df, test_df = ml_df.randomSplit([0.8, 0.2], seed=42)
+
+    logger.info("Запуск тренування та оцінки моделей...")
+    metrics_df = train_and_evaluate_models(train_df, test_df, tree_sample_fraction=0.10)
+    print("\n--- Підсумкова таблиця оцінки моделей ---")
+    print(metrics_df.to_string(index=False))
+
+    spark.stop()
+
+    train_df.unpersist()
+    test_df.unpersist()
     spark.stop()
 
 

@@ -2,7 +2,7 @@ from pyspark.sql import DataFrame
 import pyspark.sql.functions as F
 
 
-def preprocess_data(df: DataFrame, dataset_name: str, keep_coordinates: bool = False) -> DataFrame:
+def preprocess_data(df: DataFrame, dataset_name: str, keep_coordinates: bool = True) -> DataFrame:
     for col_name in df.columns:
         df = df.withColumnRenamed(col_name, col_name.strip())
 
