@@ -5,7 +5,7 @@ import contextlib
 from tqdm import tqdm
 from pyspark.sql import SparkSession
 from extractor import get_trip_data_schema, get_fare_data_schema, load_data
-from preprocessor import preprocess_data, preprocess_regression
+from preprocessor_regression import preprocess_data, preprocess_regression
 from helpers import save_result, execute_and_log
 from regression import train_and_evaluate_models
 import transformations as T
@@ -74,10 +74,10 @@ def main():
         ("sanya_q6", "Sanya: Безперервне зростання заробітку 3 дні", T.sanya_q6(joined_df), False)
     ]
 
-    logger.info("Виконання 24 трансформацій...")
-    for name, desc, df, vis in tqdm(queries, desc="Прогрес", unit="запит"):
-        elapsed = execute_and_log(name, desc, df, vis)
-        logger.info(f"Завершено: {desc} | {elapsed:.2f} с")
+    #logger.info("Виконання 24 трансформацій...")
+    #for name, desc, df, vis in tqdm(queries, desc="Прогрес", unit="запит"):
+    #    elapsed = execute_and_log(name, desc, df, vis)
+    #    logger.info(f"Завершено: {desc} | {elapsed:.2f} с")
 
     logger.info("Підготовка ознак для моделей регресії (y = tip_amount)...")
     ml_data_path = "data/regression/ml_data.parquet"
