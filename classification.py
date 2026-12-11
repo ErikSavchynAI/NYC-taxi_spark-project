@@ -239,14 +239,16 @@ def make_plots(k_rows, best_k, map_rows, centers, metrics, importances, loss):
     ax.set_aspect(1 / 0.76)  # поправка масштабу довготи на широті Нью-Йорка
     save_plot(fig, "zones_map.png")
 
-    keys = ["accuracy", "precision", "recall", "f1", "roc_auc"]
-    fig, ax = plt.subplots(figsize=(10, 5))
+    keys = ["accuracy", "precision", "recall", "f1"]
+    labels = ["Accuracy", "Precision", "Recall", "F1-score"]
+    fig, ax = plt.subplots(figsize=(11, 5.5))
     width = 0.8 / len(metrics)
     for i, row in enumerate(metrics):
-        ax.bar([k + i * width for k in range(len(keys))], [row[k] for k in keys], width, label=row["model"])
-    ax.set_xticks([k + width * (len(metrics) - 1) / 2 for k in range(len(keys))], keys)
-    ax.set(ylim=(0, 1), title="Порівняння моделей на тестовій вибірці (27–31 січня)")
-    ax.legend()
+        bars = ax.bar([k + i * width for k in range(len(keys))], [row[k] for k in keys], width, label=row["model"])
+        ax.bar_label(bars, fmt="%.2f", fontsize=7, padding=2)
+    ax.set_xticks([k + width * (len(metrics) - 1) / 2 for k in range(len(keys))], labels)
+    ax.set(ylim=(0, 1.05), ylabel="Значення метрики", title="Основні метрики моделей на тестовій вибірці (27–31 січня)")
+    ax.legend(loc="lower right")
     save_plot(fig, "metrics_comparison.png")
 
     top = sorted((r for r in importances if r["model"] == "random_forest"), key=lambda r: r["importance"])[-15:]
@@ -261,7 +263,6 @@ def make_plots(k_rows, best_k, map_rows, centers, metrics, importances, loss):
     save_plot(fig, "logistic_regression_loss.png")
 
 
-# ---------------- 6. Головна функція ----------------
 
 def main():
     parser = argparse.ArgumentParser(description="Прогноз швидкості руху таксі (повільна/швидка поїздка)")
