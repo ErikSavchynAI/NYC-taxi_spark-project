@@ -62,7 +62,6 @@ def haversine_km(lat1, lon1, lat2, lon2):
 
 
 def load_trips(spark: SparkSession) -> DataFrame:
-    # Очистка з етапу 2 (дублікати, нульові дистанції/час/пасажири), але координати залишаємо
     df = preprocess_data(load_data(spark, str(TRIP_DIR), get_trip_data_schema()), "Trip Data",
                          keep_coordinates=True)
     for p in ("pickup", "dropoff"):  # відкидаємо (0,0) та GPS-сміття поза містом
@@ -91,17 +90,16 @@ def load_trips(spark: SparkSession) -> DataFrame:
     )
 
 
-# ---------------- 2. Райони (KMeans) ----------------
+# Райони (KMeans)
 
 def points(df: DataFrame) -> DataFrame:
-    """Точки посадки й висадки в одній таблиці — райони спільні для обох."""
     pick = df.select(F.col("pickup_latitude").alias("lat"), F.col("pickup_longitude").alias("lon"))
     drop = df.select(F.col("dropoff_latitude").alias("lat"), F.col("dropoff_longitude").alias("lon"))
     return pick.union(drop)
 
 
 def fit_zones(train: DataFrame):
-    """Підбір k за коефіцієнтом силуету (+ WSSSE для методу ліктя), потім KMeans на всіх точках train."""
+    """Підбір k за коефіцієнтом силуету"""
     assembler = VectorAssembler(inputCols=["lat", "lon"], outputCol="coords")
     sample = assembler.transform(points(train).sample(fraction=0.05, seed=SEED).limit(200_000)).cache()
     rows = []
@@ -124,7 +122,7 @@ def assign_zones(df: DataFrame, model) -> DataFrame:
     return df
 
 
-# ---------------- 3. Target encoding ----------------
+# Target encoding
 
 def add_target_encoding(train: DataFrame, dfs: list) -> list:
     """Частка повільних поїздок між парою районів (і в цю годину), порахована тільки на train."""
@@ -144,7 +142,7 @@ def add_target_encoding(train: DataFrame, dfs: list) -> list:
     ]
 
 
-# ---------------- 4. Моделі та оцінка ----------------
+# Моделі та оцінка
 
 def candidate_models():
     """(назва, фабрика моделі, параметр, сітка). Найкраще значення — за F1 на validation."""
@@ -208,7 +206,6 @@ def train_and_compare(train, validation, test, feature_names):
     return metrics, tuning, confusion, importances, loss
 
 
-# ---------------- 5. Збереження та графіки ----------------
 
 def write_csv(name: str, rows: list):
     if rows:
@@ -289,14 +286,12 @@ def main():
         zones, k_rows = fit_zones(raw_train)
         centers = zones.clusterCenters()
 
-        # Мітка: швидкість нижча за медіану train -> «повільна» (1)
         median = round(raw_train.approxQuantile("speed_mph", [0.5], 0.001)[0], 2)
         log.info(f"Медіана швидкості (train): {median} миль/год")
         labeled = assign_zones(data, zones).withColumn("label", (F.col("speed_mph") < median).cast("double"))
         splits = [labeled.filter(F.col("period") == p) for p in ("train", "validation", "test")]
         splits = add_target_encoding(splits[0], splits)
 
-        # Один вектор ознак для всіх моделей: числові + one-hot районів посадки й висадки
         features = Pipeline(stages=[
             OneHotEncoder(inputCols=["pickup_zone", "dropoff_zone"],
                           outputCols=["pickup_zone_ohe", "dropoff_zone_ohe"]),
