@@ -5,15 +5,13 @@ import contextlib
 from tqdm import tqdm
 from pyspark.sql import SparkSession
 from extractor import get_trip_data_schema, get_fare_data_schema, load_data
-from preprocessor_regression import preprocess_data, preprocess_regression
+from preprocessor_regression import preprocess_regression
+from preprocessor import preprocess_data
 from helpers import save_result, execute_and_log
 from regression import train_and_evaluate_models
 import transformations as T
 
-if os.name == "nt":
-    os.environ["HADOOP_HOME"] = "C:\\hadoop"
-    os.environ["HADOOP_USER_NAME"] = "Gil"
-    os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
+os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 logger = logging.getLogger(__name__)
